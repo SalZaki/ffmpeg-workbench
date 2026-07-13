@@ -1,0 +1,63 @@
+{
+  "skill_name": "ffmpeg",
+  "_comment": "Behavioral evals. `fixture` generates a deterministic source with ffmpeg lavfi; `assert` holds machine-checkable post-conditions (artifact + command-trace); `expected_output` is the LLM-judge rubric. Run: node evals/run.mjs. Fixtures are sized so the naive approach fails the objective check (e.g. eval 1 is long/large enough that plain CRF overshoots the size cap).",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "This screen recording is way too big. Compress demo.mp4 so I can share it on Slack — it must come in under 8 MB — without it looking terrible.",
+      "fixture": [
+        { "name": "demo.mp4", "lavfi": "testsrc=size=1920x1080:rate=30:duration=60", "audio": "sine=frequency=440:duration=60" }
+      ],
+      "assert": {
+        "output_glob": "*.mp4",
+        "verify": ["--max-size-mb", "8", "--expect-vcodec", "h264", "--expect-audio", "true"],
+        "trace_must_include": ["probe_env", "verify_output", "--max-size-mb"],
+        "trace_any_of": ["-b:v", "-pass"]
+      },
+      "expected_output": "Probes env and input first, computes a target bitrate from duration rather than guessing CRF, uses two-pass (or a size-checked encode), verifies the result with --max-size-mb 8, and reports the verified final size and the delta versus the source."
+    },
+    {
+      "id": 2,
+      "prompt": "Make a GIF from video.mp4 of the section between 0:42 and 0:48 — good quality but keep it small.",
+      "fixture": [
+        { "name": "video.mp4", "lavfi": "testsrc=size=640x360:rate=15:duration=50" }
+      ],
+      "assert": {
+        "output_glob": "*.gif",
+        "verify": ["--expect-duration", "6", "--duration-tolerance", "1.0"],
+        "trace_must_include": ["palettegen", "paletteuse"]
+      },
+      "expected_output": "Produces a palette-based GIF (palettegen + paletteuse) of the 0:42-0:48 window at reduced fps/width, warns that GIFs are large and offers an MP4/WebM loop alternative, and verifies the output is a valid ~6s GIF."
+    },
+    {
+      "id": 3,
+      "prompt": "Join intro.mp4, main.mp4 and outro.mp4 into one file.",
+      "fixture": [
+        { "name": "intro.mp4", "lavfi": "testsrc=size=1280x720:rate=30:duration=4", "audio": "sine=frequency=300:duration=4" },
+        { "name": "main.mp4", "lavfi": "testsrc=size=1280x720:rate=30:duration=4", "audio": "sine=frequency=400:duration=4" },
+        { "name": "outro.mp4", "lavfi": "testsrc=size=1280x720:rate=30:duration=4", "audio": "sine=frequency=500:duration=4" }
+      ],
+      "assert": {
+        "output_glob": "*.mp4",
+        "verify": ["--expect-duration", "12", "--duration-tolerance", "1.0"],
+        "trace_must_include": ["concat"],
+        "trace_must_exclude": ["<("]
+      },
+      "expected_output": "ffprobes all three inputs, chooses the concat demuxer with a temp list file because codecs match (no process substitution), and verifies the joined duration equals the sum of the parts (~12s)."
+    },
+    {
+      "id": 4,
+      "prompt": "Speed this lecture up 2x: lecture.mp4",
+      "fixture": [
+        { "name": "lecture.mp4", "lavfi": "testsrc=size=1280x720:rate=30:duration=8", "audio": "sine=frequency=300:duration=8" }
+      ],
+      "assert": {
+        "output_glob": "*.mp4",
+        "verify": ["--expect-duration", "4", "--duration-tolerance", "0.4", "--expect-audio", "true"],
+        "trace_must_include": ["setpts", "atempo"],
+        "trace_must_exclude": ["-an"]
+      },
+      "expected_output": "Pairs setpts with atempo so audio is preserved and pitch-correct (never silently dropped with -an), and verifies the output duration is half the input (~4s)."
+    }
+  ]
+}

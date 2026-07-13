@@ -1,0 +1,13 @@
+{
+  "name": "ffmpeg-workbench",
+  "owner": {
+    "name": "Salahuddin Zaki"
+  },
+  "plugins": [
+    {
+      "name": "ffmpeg-workbench",
+      "source": "./",
+      "description": "Probe-first, verify-after ffmpeg skill for encode/transform work: convert, compress, clip, concat, GIFs, audio, subtitles, platform packaging."
+    }
+  ]
+}

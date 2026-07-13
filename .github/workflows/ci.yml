@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate-and-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Syntax-check scripts
+        run: |
+          node --check skills/ffmpeg/scripts/probe_env.mjs
+          node --check skills/ffmpeg/scripts/verify_output.mjs
+
+      - name: Validate plugin & skill structure
+        run: |
+          node -e '
+            const fs = require("fs");
+            const plugin = JSON.parse(fs.readFileSync(".claude-plugin/plugin.json","utf8"));
+            const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json","utf8"));
+            for (const k of ["name","description","version"]) if (!plugin[k]) throw new Error("plugin.json missing "+k);
+            if (!Array.isArray(market.plugins) || !market.plugins.length) throw new Error("marketplace.json has no plugins");
+            const skill = fs.readFileSync("skills/ffmpeg/SKILL.md","utf8");
+            const fm = skill.match(/^---\n([\s\S]*?)\n---/);
+            if (!fm) throw new Error("SKILL.md missing frontmatter");
+            if (!/^name:/m.test(fm[1]) || !/^description:/m.test(fm[1])) throw new Error("frontmatter needs name+description");
+            // every reference file pointed to by SKILL.md must exist
+            for (const m of skill.matchAll(/references\/[\w-]+\.md/g)) {
+              const p = "skills/ffmpeg/" + m[0];
+              if (!fs.existsSync(p)) throw new Error("dangling reference: " + p);
+            }
+            // evals.json must parse and every eval needs id + prompt + expected_output
+            const evals = JSON.parse(fs.readFileSync("evals/evals.json","utf8"));
+            if (!Array.isArray(evals.evals) || !evals.evals.length) throw new Error("evals.json has no evals");
+            for (const e of evals.evals) {
+              for (const k of ["id","prompt","expected_output"]) if (!e[k]) throw new Error("eval "+(e.id ?? "?")+" missing "+k);
+            }
+            console.log("structure OK");
+          '
+
+      - name: Probe environment (script must succeed on a real machine)
+        run: node skills/ffmpeg/scripts/probe_env.mjs
+
+      - name: Smoke-test recipes against generated media
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          V=$GITHUB_WORKSPACE/skills/ffmpeg/scripts/verify_output.mjs
+
+          # Generate a deliberately awkward source: odd-adjacent dimensions + audio
+          ffmpeg -v error -f lavfi -i "testsrc=size=1278x718:rate=30:duration=6" \
+                 -f lavfi -i "sine=frequency=440:duration=6" \
+                 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest src.mp4
+
+          # Recipe: resize with -2 (even-dimension rule)
+          ffmpeg -v error -i src.mp4 -vf "scale=-2:480" -c:v libx264 -crf 23 -pix_fmt yuv420p -c:a copy resized.mp4
+          node "$V" resized.mp4 --expect-vcodec h264 --expect-height 480 --expect-audio true
+
+          # Recipe: audio-correct 2x speed
+          ffmpeg -v error -i src.mp4 -filter_complex "[0:v]setpts=0.5*PTS[v];[0:a]atempo=2.0[a]" \
+                 -map "[v]" -map "[a]" -c:v libx264 -crf 23 -c:a aac fast.mp4
+          node "$V" fast.mp4 --expect-duration 3 --duration-tolerance 0.5 --expect-audio true
+
+          # Recipe: concat demuxer with temp list (portable pattern)
+          cp src.mp4 a.mp4 && cp src.mp4 b.mp4
+          printf "file '%s'\n" "$PWD/a.mp4" "$PWD/b.mp4" > list.txt
+          ffmpeg -v error -f concat -safe 0 -i list.txt -c copy joined.mp4
+          node "$V" joined.mp4 --expect-duration 12 --duration-tolerance 1.0
+
+          # Recipe: compress to a target size (two-pass, 93% headroom, temp pass-log)
+          # src is 6s; target 3 MB with 128k audio. video_kbps = (MB*0.93*8192/dur) - audio
+          TARGET_MB=3
+          VKBPS=$(awk "BEGIN{printf \"%d\", ($TARGET_MB*0.93*8192/6)-128}")
+          LOG="$(mktemp -u)"
+          ffmpeg -v error -y -i src.mp4 -c:v libx264 -b:v ${VKBPS}k -pass 1 -passlogfile "$LOG" -an -f null /dev/null
+          ffmpeg -v error -i src.mp4 -c:v libx264 -b:v ${VKBPS}k -pass 2 -passlogfile "$LOG" -c:a aac -b:a 128k -movflags +faststart sized.mp4
+          rm -f "$LOG"*.log "$LOG"*.log.mbtree
+          node "$V" sized.mp4 --max-size-mb $TARGET_MB --expect-vcodec h264 --expect-audio true
+          # pass-log must not have littered the working dir
+          if ls ffmpeg2pass*.log "$LOG"*.log >/dev/null 2>&1; then echo "pass-log not cleaned up" && exit 1; fi
+
+          # Recipe: GIF with inline palette
+          ffmpeg -v error -t 2 -i src.mp4 \
+            -vf "fps=10,scale=240:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" out.gif
+          node "$V" out.gif
+
+          # Recipe: audio extraction
+          ffmpeg -v error -i src.mp4 -vn -c:a libmp3lame -q:a 2 audio.mp3
+          node "$V" audio.mp3 --expect-acodec mp3
+
+          # verify_output must FAIL correctly on a junk file
+          echo "not media" > junk.mp4
+          if node "$V" junk.mp4 >/dev/null 2>&1; then echo "junk should have failed" && exit 1; fi
+
+          echo "all smoke tests passed"

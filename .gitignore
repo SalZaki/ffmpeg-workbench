@@ -1,0 +1,10 @@
+node_modules/
+*.log
+validation_report.json
+evals/results/
+.DS_Store
+/tmp/
+*.mp4
+*.gif
+*.mp3
+*.wav

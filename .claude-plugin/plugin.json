@@ -1,0 +1,12 @@
+{
+  "name": "ffmpeg-workbench",
+  "description": "Probe-first, verify-after ffmpeg skill for encoding, converting, compressing, clipping and packaging video/audio. Detects your machine's real encoders and hardware acceleration before acting, and verifies every output with ffprobe after.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Salahuddin Zaki"
+  },
+  "homepage": "https://github.com/SalZaki/ffmpeg-workbench",
+  "repository": "https://github.com/SalZaki/ffmpeg-workbench",
+  "license": "MIT",
+  "keywords": ["ffmpeg", "video", "audio", "encode", "transcode", "compress", "gif", "subtitles"]
+}
